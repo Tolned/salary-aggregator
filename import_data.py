@@ -1,73 +1,61 @@
 """
-Скрипт для импорта данных из текстового файла .env.template MongoDB.
+Скрипт для первичного импорта данных из BSON-дампа в MongoDB.
 
-Читает файл построчно, парсит JSON и вставляет данные .env.template коллекцию.
+Читает sample_collection.bson и sample_collection.metadata.json,
+создаёт индексы и загружает документы в коллекцию.
 """
 
-import json
 import asyncio
+import json
+from pathlib import Path
+import bson
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient
-from app.config import MONGO_URL, DB_NAME, COLLECTION_NAME
-
-# Путь к твоему файлу с данными
-DATA_FILE = "Pasted_Text_1797451465263.txt"
+from app.config import COLLECTION_NAME, DB_NAME, MONGO_URL
 
 
-async def import_data():
-    """Основная функция импорта данных."""
+async def import_data() -> None:
+    """Загружает данные из BSON-файла и применяет метаданные в MongoDB."""
     print(f"Подключение к MongoDB: {MONGO_URL}")
-    client = AsyncIOMotorClient(MONGO_URL)
+
+    if "mongodb+srv" in MONGO_URL:
+        client = AsyncIOMotorClient(MONGO_URL, tlsCAFile=certifi.where())
+    else:
+        client = AsyncIOMotorClient(MONGO_URL)
+
     db = client[DB_NAME]
     collection = db[COLLECTION_NAME]
 
-    # Очищаем коллекцию перед импортом, чтобы избежать дубликатов при повторных запусках
+    bson_path = Path("sample_collection.bson")
+    meta_path = Path("sample_collection.metadata.json")
+
+    if not bson_path.exists():
+        raise FileNotFoundError(f"Файл не найден: {bson_path}")
+
+    print("Очистка существующей коллекции...")
     await collection.drop()
-    print("Коллекция очищена.")
 
-    documents = []
-    count = 0
+    if meta_path.exists():
+        metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+        for index in metadata.get("indexes", []):
+            key = list(index["key"].items())
+            name = index.get("name")
+            if name != "_id_":
+                await collection.create_index(key, name=name)
+        print("Метаданные и индексы применены.")
 
-    try:
-        with open(DATA_FILE, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
+    print("Чтение BSON-файла...")
+    raw_data = bson_path.read_bytes()
+    documents = bson.decode_all(raw_data)
 
-                try:
-                    # Парсим каждую строку как отдельный JSON-объект
-                    doc = json.loads(line)
+    if documents:
+        print(f"Загрузка {len(documents)} документов в базу данных...")
+        await collection.insert_many(documents)
+        print("Импорт успешно завершён!")
+    else:
+        print("Файл BSON пуст.")
 
-                    # Преобразуем строку даты .env.template объект datetime для корректной работы агрегации
-                    if "dt" in doc:
-                        from datetime import datetime
-                        doc["dt"] = datetime.fromisoformat(doc["dt"].replace("Z", "+00:00"))
-
-                    documents.append(doc)
-                    count += 1
-
-                    # Вставляем пакетами по 1000 документов для оптимизации скорости
-                    if len(documents) >= 1000:
-                        await collection.insert_many(documents)
-                        documents = []
-                        print(f"Импортировано {count} записей...")
-
-                except json.JSONDecodeError:
-                    print(f"Ошибка парсинга JSON .env.template строке: {line[:50]}...")
-                    continue
-
-        # Вставляем оставшиеся документы
-        if documents:
-            await collection.insert_many(documents)
-
-        print(f"✅ Импорт завершен! Всего загружено записей: {count}")
-
-    except FileNotFoundError:
-        print(f"❌ Файл {DATA_FILE} не найден. Проверьте путь.")
-    except Exception as e:
-        print(f"❌ Произошла ошибка: {e}")
-    finally:
-        client.close()
+    client.close()
 
 
 if __name__ == "__main__":

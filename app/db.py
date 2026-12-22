@@ -5,38 +5,29 @@
 """
 
 from typing import Any
+import certifi
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
-from app.config import MONGO_URL, DB_NAME
+from app.config import DB_NAME, MONGO_URL
 
-# Глобальный клиент для переиспользования соединения
 _client: AsyncIOMotorClient[Any] | None = None
 _db: AsyncIOMotorDatabase[Any] | None = None
 
 
 def get_client() -> AsyncIOMotorClient[Any]:
-    """
-    Возвращает экземпляр асинхронного клиента MongoDB.
-
-    Реализует паттерн Singleton для предотвращения создания множественных соединений.
-
-    Returns:
-        AsyncIOMotorClient: Экземпляр клиента MongoDB.
-    """
+    """Возвращает экземпляр асинхронного клиента MongoDB (Singleton)."""
     global _client
     client = _client
     if client is None:
-        client = AsyncIOMotorClient(MONGO_URL)
+        if "mongodb+srv" in MONGO_URL:
+            client = AsyncIOMotorClient(MONGO_URL, tlsCAFile=certifi.where())
+        else:
+            client = AsyncIOMotorClient(MONGO_URL)
         _client = client
     return client
 
 
 def get_database() -> AsyncIOMotorDatabase[Any]:
-    """
-    Возвращает объект базы данных.
-
-    Returns:
-        AsyncIOMotorDatabase: Экземпляр базы данных для выполнения запросов.
-    """
+    """Возвращает объект базы данных MongoDB."""
     global _db
     db = _db
     if db is None:
