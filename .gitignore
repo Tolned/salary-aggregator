@@ -1,0 +1,154 @@
+# Файл содержит список файлов и папок, которые Git не отслеживает
+
+# ============================================
+# Скомпилированные файлы Python (временный байт-код для ускорения работы)
+# ============================================
+__pycache__/
+*.py[codz]
+*$py.class
+*.so
+
+# ============================================
+# Виртуальные окружения и файлы с секретами/паролями
+# ВАЖНО: .env.example НЕ игнорируется — он коммитится как шаблон
+# ============================================
+.env
+.envrc
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+conda-meta/
+
+# ============================================
+# Кэш тестов, линтеров и отчёты о покрытии кода (pytest, coverage, mypy, ruff)
+# ============================================
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py.cover
+*.lcov
+.hypothesis/
+.pytest_cache/
+cover/
+.mypy_cache/
+.dmypy.json
+dmypy.json
+.pyre/
+.pytype/
+.ruff_cache/
+
+# ============================================
+# Настройки редакторов кода (PyCharm, VS Code) и системные файлы (macOS, Windows)
+# ============================================
+.idea/
+.vscode/
+tempCodeRunnerFile.py
+.spyderproject
+.spyproject
+.ropeproject
+.DS_Store
+Thumbs.db
+
+# ============================================
+# Менеджеры пакетов (lock-файлы закомментированы, чтобы они сохранялись в Git)
+# ============================================
+# poetry.lock
+# poetry.toml
+# uv.lock
+# Pipfile.lock
+# pdm.lock
+# pdm.toml
+.pdm-python
+.pdm-build/
+.pixi/*
+!.pixi/config.toml
+__pypackages__/
+
+# ============================================
+# Сборка пакетов, дистрибутивов и исполняемых файлов (PyPI, PyInstaller)
+# ============================================
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+*.manifest
+*.spec
+pip-log.txt
+pip-delete-this-directory.txt
+cython_debug/
+.pypirc
+
+# ============================================
+# Логи, локальные базы данных и секреты веб-фреймворков (Django, Flask, Streamlit)
+# ============================================
+*.log
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
+instance/
+.webassets-cache
+.scrapy
+.streamlit/secrets.toml
+.abstra/
+
+# ============================================
+# Django: медиа-файлы пользователей и собранная статика
+# Эти папки создаются автоматически и не должны быть в Git
+# ============================================
+media/
+staticfiles/
+
+# ============================================
+# Интерактивные блокноты (Jupyter, IPython, Marimo), документация и очереди задач
+# ============================================
+.ipynb_checkpoints
+profile_default/
+ipython_config.py
+marimo/_static/
+marimo/_lsp/
+__marimo__/
+docs/_build/
+.pybuilder/
+target/
+/site
+celerybeat-schedule*
+celerybeat.pid
+*.rdb
+*.aof
+*.pid
+mnesia/
+rabbitmq/
+rabbitmq-data/
+activemq-data/
+*.mo
+*.pot
+*.sage.py
+
+# ============================================
+# Docker: временные файлы, которые могут появиться при сборке
+# ============================================
+.dockerignore
+docker-compose.override.yml
