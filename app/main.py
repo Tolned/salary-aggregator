@@ -6,8 +6,10 @@
 
 import datetime
 from typing import Literal
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
 from app.aggregation import aggregate_salaries
 from app.config import COLLECTION_NAME
 from app.db import get_database
@@ -32,7 +34,7 @@ class AggregationRequest(BaseModel):
 class AggregationResponse(BaseModel):
     """Модель ответа с агрегированными данными."""
 
-    dataset: list[int | float] = Field(..., examples=[list((5906586, 5515874, 5889803, 6092634))])
+    dataset: list[int | float] = Field(..., examples=[[5906586, 5515874, 5889803, 6092634]])
     labels: list[str] = Field(
         ..., examples=[["2022-09-01T00:00:00", "2022-10-01T00:00:00", "2022-11-01T00:00:00", "2022-12-01T00:00:00"]]
     )

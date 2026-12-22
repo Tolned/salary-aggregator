@@ -5,8 +5,10 @@
 """
 
 from typing import Any
+
 import certifi
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
+
 from app.config import DB_NAME, MONGO_URL
 
 _client: AsyncIOMotorClient[Any] | None = None

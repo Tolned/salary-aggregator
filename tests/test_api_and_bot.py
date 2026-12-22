@@ -2,8 +2,10 @@
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
-from fastapi.testclient import TestClient
+
 import pytest
+from fastapi.testclient import TestClient
+
 from app.bot import cmd_start, handle_json
 from app.db import get_client, get_database
 from app.main import app
@@ -18,7 +20,7 @@ class TestFastAPI:
     @patch("app.main.get_database")
     def test_aggregate_endpoint_success(self, mock_get_db: MagicMock, mock_agg: AsyncMock) -> None:
         mock_agg.return_value = {
-            "dataset": list((5906586, 5515874)),
+            "dataset": [5906586, 5515874],
             "labels": ["2022-09-01T00:00:00", "2022-10-01T00:00:00"],
         }
         response = client.post(
@@ -30,7 +32,7 @@ class TestFastAPI:
             },
         )
         assert response.status_code == 200
-        assert response.json()["dataset"] == list((5906586, 5515874))
+        assert response.json()["dataset"] == [5906586, 5515874]
 
     def test_aggregate_endpoint_invalid_date(self) -> None:
         response = client.post(
@@ -82,7 +84,7 @@ class TestTelegramBot:
     @patch("app.bot.aggregate_salaries", new_callable=AsyncMock)
     @patch("app.bot.get_database")
     async def test_handle_json_success(self, mock_get_db: MagicMock, mock_agg: AsyncMock) -> None:
-        expected = {"dataset": list((5906586,)), "labels": ["2022-09-01T00:00:00"]}
+        expected = {"dataset": [5906586,], "labels": ["2022-09-01T00:00:00"]}
         mock_agg.return_value = expected
 
         message = MagicMock()
@@ -129,4 +131,3 @@ class TestDatabase:
         db_instance = get_database()
         assert client_instance is not None
         assert db_instance is not None
-

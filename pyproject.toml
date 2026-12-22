@@ -3,34 +3,25 @@
 # ============================================
 [project]
 name = "salary-aggregator"
-version = "0.1.0"
-description = "Агрегация и статистический анализ зарплат: парсинг HH.ru/Хабр Карьера/SuperJob, FastAPI, Telegram-бот."
+version = "1.0.0"
+description = "Агрегация статистических данных о зарплатах сотрудников: FastAPI, MongoDB (Motor), Telegram-бот (aiogram)."
 authors = [
-    {name = "Your Name", email = "you@example.com"},
+    {name = "Tolned", email = "you@example.com"},
 ]
-requires-python = ">=3.12,<4.0"
+requires-python = ">=3.11,<4.0"
 
 # ============================================
 # Runtime-зависимости (без них программа не работает)
 # ============================================
 dependencies = [
-    # Async веб-фреймворк — основа API
     "fastapi (>=0.115,<1.0)",
-    # ASGI-сервер для FastAPI
     "uvicorn[standard] (>=0.32,<1.0)",
-    # Async HTTP-клиент (замена requests для async-кода)
     "httpx (>=0.27,<1.0)",
-    # Async драйвер для MongoDB
     "motor (>=3.6,<4.0)",
-    # Валидация данных и настройки (уже идёт с FastAPI, но фиксируем явно)
     "pydantic (>=2.9,<3.0)",
-    # Валидация настроек из .env
     "pydantic-settings (>=2.6,<3.0)",
-    # Telegram-бот
-    "python-telegram-bot (>=21.6,<22.0)",
-    # Переменные окружения из .env
     "python-dotenv (>=1.0,<2.0)",
-    "aiogram (>=3.15.0)",
+    "aiogram (>=3.15.0,<4.0)",
     "certifi (>=2026.11.20,<2027.0.0)",
 ]
 
@@ -42,32 +33,24 @@ requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.poetry]
-package-mode = false  # приложение, не библиотека
+package-mode = false
 
 # ============================================
 # Группы для разработки (пользователю не нужны)
 # ============================================
 [dependency-groups]
 dev = [
-    # Тесты
     "pytest (>=8.0,<10.0)",
     "pytest-cov (>=5.0)",
     "pytest-mock (>=3.12)",
-    # Async-тесты для FastAPI и httpx
     "pytest-asyncio (>=0.24,<1.0)",
-    # Async HTTP-клиент для тестов FastAPI
     "httpx (>=0.27,<1.0)",
-    # Мок HTTP-запросов .env.template тестах
     "responses (>=0.25)",
-    # Property-based тесты для статистики
     "hypothesis (>=6.115,<7.0)",
 ]
 lint = [
-    # Линтер + форматтер + сортировка импортов
     "ruff (>=0.8)",
-    # Статическая проверка типов
     "mypy (>=1.10)",
-    # Стабы для сторонних библиотек
     "types-requests",
 ]
 
@@ -75,34 +58,28 @@ lint = [
 # Ruff: линтер + форматтер + сортировка импортов
 # ============================================
 [tool.ruff]
-# Папки, которые ruff проверяет по умолчанию
-include = ["src/**/*.py", "tests/**/*.py"]
+include = ["app/**/*.py", "tests/**/*.py"]
 line-length = 119
-target-version = "py312"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = [
-    "E", "F",   # базовые ошибки
-    "I",        # сортировка импортов
-    "D",        # докстринг обязателен
+    "E", "F",
+    "I",
+    "D",
     "UP", "B", "SIM", "C4",
-    "W292",     # проверка newline .env.template конце файла
+    "W292",
 ]
 ignore = [
-    "ANN401",   # Any допустим .env.template адаптерах сырых записей
+    "ANN401",
+    "D102",
+    "B904",
 ]
 
 [tool.ruff.lint.pydocstyle]
 convention = "pep257"
 
-# Отдельные правила для тестов
 [tool.ruff.lint.per-file-ignores]
-# В тестах допустимы:
-# - D: отсутствие docstring (тесты самодокументированы через имена)
-# - ANN: отсутствие аннотаций типов
-# - SLF001: доступ к приватным членам (_internal_func и т.п.)
-# - S101: использование assert
-# - PT007: параметризация через list вместо tuple
 "tests/**/*.py" = [
     "D",
     "ANN",
@@ -116,31 +93,25 @@ convention = "pep257"
 # ============================================
 [tool.mypy]
 strict = true
-python_version = "3.12"
+python_version = "3.11"
 exclude = ["venv", ".venv", "tests"]
 
-# Игнорировать отсутствие стабов у motor и python-telegram-bot
 [[tool.mypy.overrides]]
-module = ["motor.*", "telegram.*"]
+module = ["motor.*", "aiogram.*"]
 ignore_missing_imports = true
 
 # ============================================
 # Coverage: покрытие кода
 # ============================================
 [tool.coverage.run]
-source = ["src"]
-# Исключаем UI-слой из расчёта покрытия:
-# тестируем бизнес-логику, а не print()-обёртки и роутеры.
+source = ["app"]
 omit = [
-    "src/main.py",
+    "app/__init__.py",
 ]
 
 [tool.coverage.report]
-# Показывать непокрытые строки .env.template отчёте
 show_missing = true
-# Порог покрытия: 75% — реалистично для проекта с async и Telegram
 fail_under = 75
-# Исключить пустые строки и строки с pass/noqa из расчёта
 exclude_lines = [
     "pragma: no cover",
     "def __repr__",
@@ -154,6 +125,5 @@ exclude_lines = [
 # ============================================
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=src --cov-report=term-missing"
-# Режим asyncio: auto — не нужно вручную декорировать async-тесты
+addopts = "--cov=app --cov-report=term-missing"
 asyncio_mode = "auto"

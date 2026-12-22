@@ -1,1381 +1,0 @@
-﻿
-==================== __init__.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__init__.py) ====================
-
-
-==================== aggregation.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\aggregation.py) ====================
-
-"""
-Модуль бизнес-логики для агрегации статистических данных.
-
-Содержит алгоритм группировки выплат по временным промежуткам (час, день, месяц).
-"""
-
-import datetime
-from typing import Any
-from motor.motor_asyncio import AsyncIOMotorCollection
-
-
-def get_group_key_format(group_type: str) -> str:
-    """
-    Возвращает формат строки даты для агрегации .env.template MongoDB.
-
-    Args:
-        group_type: Тип группировки ('hour', 'day', 'month').
-
-    Returns:
-        str: Формат строки для оператора $dateToString.
-
-    Raises:
-        ValueError: Если передан неподдерживаемый тип группировки.
-    """
-    formats = {
-        "hour": "%Y-%m-%dT%H:00:00",
-        "day": "%Y-%m-%dT00:00:00",
-        "month": "%Y-%m-01T00:00:00",
-    }
-    if group_type not in formats:
-        raise ValueError(f"Unsupported group_type: {group_type}. Use 'hour', 'day', or 'month'.")
-    return formats[group_type]
-
-
-async def aggregate_salaries(
-    collection: AsyncIOMotorCollection[dict[str, Any]],
-    dt_from: datetime.datetime,
-    dt_upto: datetime.datetime,
-    group_type: str,
-) -> dict[str, Any]:
-    """
-    Выполняет агрегацию сумм выплат за указанный период.
-
-    Args:
-        collection: Коллекция MongoDB с данными о выплатах.
-        dt_from: Дата и время начала периода (ISO format).
-        dt_upto: Дата и время окончания периода (ISO format).
-        group_type: Шаг агрегации ('hour', 'day', 'month').
-
-    Returns:
-        dict[str, Any]: Словарь, содержащий:
-            - dataset: Список сумм выплат.
-            - labels: Список временных меток .env.template ISO формате.
-    """
-    # .gitignore. Формируем пайплайн MongoDB
-    group_format = get_group_key_format(group_type)
-
-    pipeline: list[dict[str, Any]] = [
-        {
-            "$match": {
-                "dt": {
-                    "$gte": dt_from,
-                    "$lte": dt_upto,
-                }
-            }
-        },
-        {
-            "$group": {
-                "_id": {
-                    "$dateToString": {
-                        "format": group_format,
-                        "date": "$dt",
-                    }
-                },
-                "total": {"$sum": "$value"},
-            }
-        },
-        {
-            "$sort": {"_id": 1},
-        },
-    ]
-
-    # 2. Получаем данные из БД
-    cursor = collection.aggregate(pipeline)
-    results = await cursor.to_list(length=None)
-
-    # 3. Генерируем полный список меток (labels) для непрерывности ряда
-    labels = generate_labels(dt_from, dt_upto, group_type)
-
-    # 4. Создаем маппинг для быстрого доступа к суммам
-    data_map = {item["_id"]: item["total"] for item in results}
-
-    # 5. Формируем итоговый массив, подставляя 0, если за период не было выплат
-    dataset = [data_map.get(label, 0) for label in labels]
-
-    return {
-        "dataset": dataset,
-        "labels": labels,
-    }
-
-
-def generate_labels(
-    start: datetime.datetime,
-    end: datetime.datetime,
-    group_type: str,
-) -> list[str]:
-    """
-    Генерирует список временных меток от start до end с заданным шагом.
-
-    Args:
-        start: Начальная точка отсчета.
-        end: Конечная точка отсчета.
-        group_type: Тип шага ('hour', 'day', 'month').
-
-    Returns:
-        list[str]: Список строк .env.template ISO формате.
-    """
-    labels: list[str] = []
-    current = start
-
-    if group_type == "month":
-        while current <= end:
-            labels.append(current.strftime("%Y-%m-01T00:00:00"))
-            if current.month == 12:
-                current = current.replace(year=current.year + 1, month=1, day=1)
-            else:
-                current = current.replace(month=current.month + 1, day=1)
-    elif group_type == "day":
-        while current <= end:
-            labels.append(current.strftime("%Y-%m-%dT00:00:00"))
-            current += datetime.timedelta(days=1)
-    elif group_type == "hour":
-        while current <= end:
-            labels.append(current.strftime("%Y-%m-%dT%H:00:00"))
-            current += datetime.timedelta(hours=1)
-    else:
-        raise ValueError(f"Unsupported group_type: {group_type}. Use 'hour', 'day', or 'month'.")
-
-    return labels
-
-==================== bot.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\bot.py) ====================
-
-"""
-Модуль для реализации Telegram-бота.
-
-Бот принимает JSON-сообщения от пользователей и возвращает результаты агрегации.
-"""
-
-import asyncio
-import datetime
-import json
-import logging
-from aiogram import Bot, Dispatcher, Router, types
-from aiogram.filters import Command
-from app.aggregation import aggregate_salaries
-from app.config import BOT_TOKEN
-from app.db import get_database
-
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN не задан .env.template переменных окружения")
-
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
-router = Router()
-dp.include_router(router)
-
-
-# noinspection PyArgumentList
-@router.message(Command("start"))
-async def cmd_start(message: types.Message) -> None:
-    """
-    Обработчик команды /start.
-
-    Отправляет пользователю инструкцию по использованию бота.
-    """
-    await message.answer(
-        "👋 Привет! Я бот для агрегации данных о зарплатах.\n\n"
-        "Отправь мне JSON .env.template следующем формате:\n"
-        '`{"dt_from": "2022-09-01T00:00:00", "dt_upto": "2022-12-31T23:59:00", "group_type": "month"}`'
-    )
-
-
-# noinspection PyArgumentList
-@router.message()
-async def handle_json(message: types.Message) -> None:
-    """
-    Обработчик текстовых сообщений с JSON-данными.
-
-    Парсит JSON, вызывает функцию агрегации и отправляет результат пользователю.
-    """
-    if not message.text:
-        await message.answer("❌ Пожалуйста, отправьте текстовое сообщение .env.template формате JSON.")
-        return
-
-    user_id = message.from_user.id if message.from_user else "unknown"
-
-    try:
-        data = json.loads(message.text)
-        dt_from = datetime.datetime.fromisoformat(data["dt_from"])
-        dt_upto = datetime.datetime.fromisoformat(data["dt_upto"])
-        group_type = data["group_type"]
-
-        db = get_database()
-        collection = db["sample_collection"]
-
-        result = await aggregate_salaries(collection, dt_from, dt_upto, group_type)
-
-        response_text = (
-            f"📊 <b>Результаты агрегации ({group_type}):</b>\n\n"
-            f"<b>Dataset:</b> <code>{result['dataset']}</code>\n"
-            f"<b>Labels:</b> <code>{result['labels']}</code>"
-        )
-
-        await message.answer(response_text, parse_mode="HTML")
-
-    except Exception as e:
-        logger.error(f"Error processing message from user {user_id}: {e}")
-        await message.answer("❌ Ошибка обработки данных. Проверьте формат JSON и корректность дат.")
-
-
-async def main() -> None:
-    """Запускает процесс polling для Telegram-бота."""
-    await dp.start_polling(bot)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-
-==================== config.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\config.py) ====================
-
-"""
-Модуль конфигурации приложения.
-
-Содержит настройки для подключения к базе данных MongoDB и токена Telegram-бота.
-Значения загружаются из переменных окружения для безопасности.
-"""
-
-import os
-from dotenv import load_dotenv
-
-# Загружаем переменные из .env файла
-load_dotenv()
-
-# ✅ Best Practice: Используем os.getenv с дефолтными значениями для локальной разработки
-MONGO_URL: str = os.getenv("MONGO_URL", "mongodb://localhost:27017")
-DB_NAME: str = os.getenv("DB_NAME", "sampleDB")
-COLLECTION_NAME: str = os.getenv("COLLECTION_NAME", "sample_collection")
-BOT_TOKEN: str = os.getenv("BOT_TOKEN", "")
-
-==================== db.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\db.py) ====================
-
-"""
-Модуль для работы с базой данных MongoDB.
-
-Использует библиотеку Motor для асинхронного взаимодействия с MongoDB.
-"""
-
-from typing import Any
-import certifi
-from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
-from app.config import DB_NAME, MONGO_URL
-
-_client: AsyncIOMotorClient[Any] | None = None
-_db: AsyncIOMotorDatabase[Any] | None = None
-
-
-def get_client() -> AsyncIOMotorClient[Any]:
-    """Возвращает экземпляр асинхронного клиента MongoDB (Singleton)."""
-    global _client
-    client = _client
-    if client is None:
-        if "mongodb+srv" in MONGO_URL:
-            client = AsyncIOMotorClient(MONGO_URL, tlsCAFile=certifi.where())
-        else:
-            client = AsyncIOMotorClient(MONGO_URL)
-        _client = client
-    return client
-
-
-def get_database() -> AsyncIOMotorDatabase[Any]:
-    """Возвращает объект базы данных MongoDB."""
-    global _db
-    db = _db
-    if db is None:
-        client = get_client()
-        db = client[DB_NAME]
-        _db = db
-    return db
-
-==================== main.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\main.py) ====================
-
-"""
-Точка входа для веб-приложения FastAPI.
-
-Предоставляет REST API эндпоинт для агрегации данных.
-"""
-
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-import datetime
-from app.db import get_database
-from app.aggregation import aggregate_salaries
-
-app = FastAPI(
-    title="TA5 Salary Aggregator API",
-    description="API для агрегации статистических данных о зарплатах сотрудников.",
-    version=".gitignore.0.0"
-)
-
-
-class AggregationRequest(BaseModel):
-    """Модель запроса для агрегации данных."""
-    dt_from: str
-    dt_upto: str
-    group_type: str
-
-
-@app.post("/aggregate")
-async def aggregate_endpoint(request: AggregationRequest):
-    """
-    Эндпоинт для получения агрегированных данных о выплатах.
-
-    Args:
-        request: Объект запроса с датами и типом группировки.
-
-    Returns:
-        Dict: Агрегированные данные (dataset и labels).
-
-    Raises:
-        HTTPException: При неверном формате даты или типа группировки.
-    """
-    try:
-        dt_from = datetime.datetime.fromisoformat(request.dt_from)
-        dt_upto = datetime.datetime.fromisoformat(request.dt_upto)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Please use ISO 8601.")
-
-    if request.group_type not in ["hour", "day", "month"]:
-        raise HTTPException(status_code=400, detail="group_type must be 'hour', 'day', or 'month'.")
-
-    db = get_database()
-    collection = db["sample_collection"]
-
-    result = await aggregate_salaries(collection, dt_from, dt_upto, request.group_type)
-    return result
-
-==================== __init__.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\__init__.cpython-312.pyc) ====================
-
-�
-
-    ��"k    �                    �   � y )N� r   �    �LD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__init__.py�<module>r      s   �r   
-
-==================== aggregation.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\aggregation.cpython-312.pyc) ====================
-
-�
-
-    ��*k�  �                   ��   � d Z ddlZddlmZ ddlmZ dedefd�Zdej                  d	ej                  dedee   fd
-�Z	dee
-eef      dej                  d
-ej                  dede
-eef   f
-d�Zy)u  
-Модуль бизнес-логики для агрегации статистических данных.
-
-Содержит алгоритм группировки выплат по временным промежуткам (час, день, месяц).
-�    N)�Any)�AsyncIOMotorCollection�
-group_type�returnc                 �>   � dddd�}| |vrt        d| � d��      �||    S )u]   Возвращает формат строки даты для агрегации в MongoDB.�%Y-%m-%dT%H:00:00�%Y-%m-%dT00:00:00�%Y-%m-01T00:00:00)�hour�day�month�Unsupported group_type: � . Use 'hour', 'day', or 'month'.)�
-ValueError)r   �formatss     �OD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\aggregation.py�get_group_key_formatr      s?   � � $�"�$��G�
- �� ��3�J�<�?_�`�a�a��:���    �start�endc                 �N  � g }|dk(  r�| j                  ddddd��      }|j                  ddddd��      }||k  ru|j                  |j                  d�      �       |j                  dk(  r!|j                  |j                  dz   d��      }n|j                  |j                  dz   ��      }||k  r�u|S |d	k(  rp| j                  dddd�
-�      }|j                  dddd�
-�      }||k  r?|j                  |j                  d�      �       |t        j                  d��      z
-  }||k  r�?|S |d
-k(  rn| j                  ddd��      }|j                  ddd��      }||k  r?|j                  |j                  d�      �       |t        j                  d��      z
-  }||k  r�?|S t        d|� d��      �)us   Генерирует список временных меток от start до end с заданным шагом.r
-   �   r   )r   r   �minute�second�microsecondr
-   �   )�yearr
-   )r
-   r   )r   r   r   r   r	   )�daysr   )r   r   r   r   )�hoursr   r   )�replace�append�strftimer
-   r   �datetime�	timedeltar   )r   r   r   �labels�current�	end_bounds         r   �generate_labelsr(      s�  � � �F��W���-�-�A�A�a��q�-�Q���K�K�A�A�a��q�K�Q�	���"��M�M�'�*�*�+>�?�@��}�}��"�!�/�/�w�|�|�a�/?�q�/�I��!�/�/��
-�
-��0A�/�B�� ��"�* �M� 
-�u�	��-�-�Q�q���-�J���K�K�Q�q���K�J�	���"��M�M�'�*�*�+>�?�@��x�)�)�q�1�1�G� ��"� �M� 
-�v�	��-�-�q���-�B���K�K�q���K�B�	���"��M�M�'�*�*�+>�?�@��x�)�)��2�2�G� ��"� �M� �3�J�<�?_�`�a�ar   �
-collection�dt_from�dt_uptoc              �   �T  K  � t        |�      }dd||d�iidd|dd�idd	id
-�iddd
-iig}| j                  |�      }|j                  d��      � d{  ��� }t        |||�      }|D �	ci c]  }	|	d   |	d   ��
- }
-}	|D �cg c]  }|
-j	                  |d�      �� }}||d�S 7 �Kc c}	w c c}w �w)ua   Выполняет агрегацию сумм выплат за указанный период.z$match�dt)z$gtez$ltez$groupz
-$dateToStringz$dt)�format�datez$sumz$value)�_id�totalz$sortr0   r   N)�lengthr1   r   )�datasetr%   )r   �	aggregate�to_listr(   �get)
-r)   r*   r+   r   �group_format�pipeline�cursor�resultsr%   �item�data_map�labelr3   s
-                r   �aggregate_salariesr>   ;   s  � �� � (�
-�3�L� 
-��#�#���	
-� 
-�#�".� %�&�� !�(�+��
-	
-� 
-�e�Q�Z�	
-�)&�H�2 �
-!�
-!�(�
-+�F��N�N�$�N�/�/�G�
-�W�g�z�
-:�F�7>�?�w�t��U��T�'�]�*�w�H�?�39�:�6�%�x�|�|�E�1�%�6�G�:� ��� �
- 0�� @��:�s0   �AB(�B�B(�&B�6B(�<B#�B(�
-B()�__doc__r#   �typingr   �motor.motor_asyncior   �strr   �listr(   �dictr>   � r   r   �<module>rF      s�   ��� � � 6�	�S� 	�S� 	� ���� �	�	�	� � � � 
-�#�Y�	 �F,�&�t�C��H�~�6�,�
-�
-�
-�,� �
-�
-�,� �	,�
- 
-�#�s�(�^�,r   
-
-==================== db.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\db.cpython-312.pyc) ====================
-
-�
-
-    ��*k  �                   �   � U d Z ddlmZ ddlmZmZ ddlmZmZ da	ee   dz  e
-d<   daee   dz  e
-d<   dee   fd	�Zdee   fd
-�Z
-y)u�   
-Модуль для работы с базой данных MongoDB.
-
-Использует библиотеку Motor для асинхронного взаимодействия с MongoDB.
-�    )�Any)�AsyncIOMotorClient�AsyncIOMotorDatabase)�DB_NAME�	MONGO_URLN�_client�_db�returnc                  �8   � t         } | �t        t        �      } | a | S )ud   Возвращает экземпляр асинхронного клиента MongoDB (Singleton).)r   r   r   )�clients    �FD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\db.py�
-get_clientr      s"   � � �F�
-�~�#�I�.�����M�    c                  �@   � t         } | �t        �       }|t           } | a | S )u@   Возвращает объект базы данных MongoDB.)r	   r   r   )�dbr   s     r
-   �get_databaser      s(   � � 
-
-�B�	�z����
-�G�_����
-�Ir   )�__doc__�typingr   �motor.motor_asyncior   r   �
-app.configr   r   r   �__annotations__r	   r   r   � r   r
-   �<module>r      sc   ��� � H� )�*.��	�C�	 �4�	'� .�(,���#���%� ,��&�s�+� ��*�3�/� r   
-
-==================== main.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\main.cpython-312.pyc) ====================
-
-�
-
-    ��*k  �                   ��   � d Z ddlZddlmZ ddlmZmZ ddlmZm	Z	 ddl
-mZ ddlm
-Z
- ddlmZ  ed	d
-d��      Z G d
-� de�      Z G d� de�      Zej'                  ded��      dedeeef   fd��       Zy)u�   
-Точка входа для веб-приложения FastAPI.
-
-Предоставляет REST API эндпоинт для агрегации данных и Swagger UI документацию.
-�    N)�Literal)�FastAPI�
-HTTPException)�	BaseModel�Field)�aggregate_salaries)�COLLECTION_NAME)�get_databasezTA5 Salary Aggregator APIu�   API для агрегации статистических данных о зарплатах сотрудников по временным промежуткам.z1.0.0)�title�description�versionc                   �~   � e Zd ZU dZ eddgd��      Zeed<    eddgd��      Zeed	<    edd
-gd��      Z	e
-d   ed
-<   y)�AggregationRequestuC   Модель запроса для агрегации данных..�2022-09-01T00:00:00u9   Дата и время начала в ISO формате)�examplesr   �dt_fromz2022-12-31T23:59:00u?   Дата и время окончания в ISO формате�dt_upto�monthu5   Тип группировки: hour, day или month)�hour�dayr   �
-group_typeN)�__name__�
-__module__�__qualname__�__doc__r   r   �str�__annotations__r   r   r   � �    �HD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\main.pyr   r      sj   � �M���(=�'>�  MH�  I�G�S�  I���(=�'>�  MN�  O�G�S�  O�27��w�i�-d�3�J��.�/� r   r   c                   �l   � e Zd ZU dZ edg d�g��      Zeeez     e	d<    edg d�g��      Z
-ee   e	d<   y)	�AggregationResponseuK   Модель ответа с агрегированными данными..)i� Z ib*T i�Y iZ�\ )r   �dataset)r   z2022-10-01T00:00:00z2022-11-01T00:00:00z2022-12-01T00:00:00�labelsN)r   r   r   r   r   r#   �list�int�floatr   r$   r   r   r   r    r"   r"       sA   � �U�!&�s�6Z�5[�!\�G�T�#��+�
-�\���s�t��F�D��I� r   r"   z
-/aggregateu1   Агрегация выплат за период)�response_model�summary�request�returnc              �   �v  K  � 	 t         j                   j                  | j                  �      }t         j                   j                  | j                  �      }||kD  r
-t        dd��      �t
-        �       }|t           }t        |||| j                  �      � d{  ��� }|S # t        $ r t        dd��      �w xY w7 � �w)uT  
-    Эндпоинт для получения агрегированных данных о выплатах.
-
-    Принимает границы периода в формате ISO 8601 и тип группировки (`hour`, `day`, `month`).
-    Возвращает словарь с массивами `dataset` и `labels`.
-    i�  z)Invalid date format. Please use ISO 8601.)�status_code�detailz.dt_from must be less than or equal to dt_upto.N)
-�datetime�
-fromisoformatr   r   �
-ValueErrorr   r
-   r	   r   r   )r*   r   r   �db�
-collection�results         r    �aggregate_endpointr5   )   s�   � �� �a��#�#�1�1�'�/�/�B���#�#�1�1�'�/�/�B�� �����4d�e�e�	��B��O�$�J�%�j�'�7�G�DV�DV�W�
-W�F��M�� � a���4_�`�`�a�� X�s*   �B9�AB �A B9�B7�B9�B4�4B9)r   r/   �typingr   �fastapir   r   �pydanticr   r   �app.aggregationr   �
-app.configr	   �app.dbr
-   �appr   r"   �post�dictr   r%   r5   r   r   r    �<module>r?      s�   ��� � � *� %� .� &� �
-�
-%� w������ ��)� � ���,�':�Dw��x��&8� �T�#�t�)�_� � y�r   
-
-==================== bot.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\bot.cpython-312.pyc) ====================
-
-�
-
-    6�*ke
-  �                   ��  � d Z ddlZddlZddlZddlZddlmZmZmZm	Z	 ddl
-mZ ddlm
-Z
- ddlmZmZ ddlmZ  ej&                  ej(                  ��        ej*                  e�      Z e�       Zej3                   ed	�      �      d
-e	j4                  ddfd��       Zej3                  �       d
-e	j4                  ddfd
-��       Zdd�Zedk(  r ej<                   e�       �       yy)u   
-Модуль для реализации Telegram-бота на базе aiogram.
-
-Бот принимает текстовые сообщения с JSON-параметрами и возвращает JSON с результатами агрегации.
-�    N)�Bot�
-Dispatcher�Router�types)�Command)�aggregate_salaries)�	BOT_TOKEN�COLLECTION_NAME)�get_database)�level�start�message�returnc              �   �B   K  � | j                  d�      � d{  ���  y7 ��w)u+   Обработчик команды /start.u�   Привет! Отправь мне JSON в следующем формате:
-{"dt_from": "2022-09-01T00:00:00", "dt_upto": "2022-12-31T23:59:00", "group_type": "month"}N)�answer)r   s    �GD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\bot.py�	cmd_startr      s$   � �� � �.�.�	f�� � �s   ���c              �   �  K  � | j                   s| j                  d�      � d{  ���  y| j                  r| j                  j                  nd}	 t	        j
-                  | j                   �      }t        j                  j                  |d   �      }t        j                  j                  |d   �      }|d   }t        �       }|t           }t        ||||�      � d{  ��� }| j                  t	        j                  |�      �      � d{  ���  y7 ��7 �37 �	# t        $ r?}	t        j                  d|� d|	� ��       | j                  d	�      � d{  ���7   Y d}	~	yd}	~	ww xY w�w)
-uR   Обработчик текстовых сообщений с JSON-данными.uf   Пожалуйста, отправьте текстовое сообщение в формате JSON.N�unknown�dt_from�dt_upto�
-group_typez#Error processing message from user z: uv   Ошибка обработки данных. Проверьте формат JSON и корректность дат.)�textr   �	from_user�id�json�loads�datetime�
-fromisoformatr   r
-   r   �dumps�	Exception�logger�error)
-r   �user_id�datar   r   r   �db�
-collection�result�es
-             r   �handle_jsonr*   "   s<  � �� � �<�<��n�n�  F�  G�  	G�  	G��&-�&7�&7�g���"�"�Y�G�W��z�z�'�,�,�'���#�#�1�1�$�y�/�B���#�#�1�1�$�y�/�B���,�'�
-�
-�^����(�
-�)�*�g�w�
-�S�S���n�n�T�Z�Z��/�0�0�0� 	G�� T��0��� W����:�7�)�2�a�S�I�J��n�n�  V�  W�  	W�  	W��W�sj   �!E�D�)E�BD �D�+D �D�D �E�D �D �	E�/E�
-E
-�E�E�E�Ec               �   ��   K  � t         st        d�      �t        t         ��      } t        �       }|j	                  t
-        �       |j
-                  | �      � d{  ���  y7 ��w)uC   Запускает процесс polling для Telegram-бота.uD   BOT_TOKEN не задан в переменных окружения)�tokenN)r	   �
-ValueErrorr   r   �include_router�router�
-start_polling)�bot�dps     r   �mainr3   <   sH   � �� ���_�`�`�
-
-�I�
-�C�	��B����f��
-�
-�
-�3�
-���s   �AA�A�A�__main__)r   N)�__doc__�asyncior   r   �logging�aiogramr   r   r   r   �aiogram.filtersr   �app.aggregationr   �
-app.configr	   r
-   �app.dbr   �basicConfig�INFO�	getLogger�__name__r"   r/   r   �Messager   r*   r3   �run� �    r   �<module>rE      s�   ��� � � � � 2� 2� #� .� 1� � �� � �'�,�,� '�	��	�	�8�	$��	��� ����� �!��U�]�]� �t� � "�� ����W�u�}�}� W�� W� �W�2	 � �z���G�K�K���� rD   
-
-==================== config.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\__pycache__\config.cpython-312.pyc) ====================
-
-�
-
-    `�*kF  �                   ��   � U d Z ddlZddlmZ  e�         ej                  dd�      Zeed<    ej                  dd�      Zeed<    ej                  dd	�      Z	eed<    ej                  d
-d�      Z
-eed
-<   y)u:  
-Модуль конфигурации приложения.
-
-Содержит настройки для подключения к базе данных MongoDB и токена Telegram-бота.
-Значения загружаются из переменных окружения для безопасности.
-�    N)�load_dotenv�	MONGO_URLzmongodb://localhost:27017�DB_NAME�sampleDB�COLLECTION_NAME�sample_collection�	BOT_TOKEN� )�__doc__�os�dotenvr   �getenvr   �str�__annotations__r   r   r	   � �    �JD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\app\config.py�<module>r      sz   ��� 
-� � �
-� ����;�(C�D�	�3� D��r�y�y��J�/��� /� �r�y�y�!2�4G�H��� H�����;��+�	�3� +r   
-
-==================== __init__.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\__init__.py) ====================
-
-
-==================== test_aggregation.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\test_aggregation.py) ====================
-
-"""
-Модуль тестирования логики агрегации.
-
-Проверяет корректность генерации временных меток и работу алгоритма суммирования.
-"""
-
-import datetime
-from unittest.mock import AsyncMock, MagicMock
-import pytest
-from app.aggregation import aggregate_salaries, generate_labels, get_group_key_format
-
-
-class TestGenerateLabels:
-    """Тесты для функции generate_labels."""
-
-    def test_hourly_labels(self) -> None:
-        """Проверка генерации почасовых меток."""
-        start = datetime.datetime(2022, 2, 1, 0, 0, 0)
-        end = datetime.datetime(2022, 2, 1, 2, 0, 0)
-        labels = generate_labels(start, end, "hour")
-
-        assert len(labels) == 3
-        assert labels[0] == "2022-02-01T00:00:00"
-        assert labels[-1] == "2022-02-01T02:00:00"
-
-    def test_daily_labels(self) -> None:
-        """Проверка генерации ежедневных меток."""
-        start = datetime.datetime(2022, 10, 1, 0, 0, 0)
-        end = datetime.datetime(2022, 10, 3, 0, 0, 0)
-        labels = generate_labels(start, end, "day")
-
-        assert len(labels) == 3
-        assert labels[0] == "2022-10-01T00:00:00"
-        assert labels[-1] == "2022-10-03T00:00:00"
-
-    def test_monthly_labels_cross_year(self) -> None:
-        """Проверка генерации ежемесячных меток через границу года."""
-        start = datetime.datetime(2022, 11, 1, 0, 0, 0)
-        end = datetime.datetime(2023, 1, 1, 0, 0, 0)
-        labels = generate_labels(start, end, "month")
-
-        assert len(labels) == 3
-        assert labels[0] == "2022-11-01T00:00:00"
-        assert labels[1] == "2022-12-01T00:00:00"
-        assert labels[2] == "2023-01-01T00:00:00"
-
-
-class TestAggregateSalaries:
-    """Тесты для функции aggregate_salaries."""
-
-    @pytest.mark.asyncio
-    async def test_aggregation_with_data(self) -> None:
-        """Проверка агрегации при наличии данных .env.template БД."""
-        mock_collection = MagicMock()
-
-        mock_cursor = AsyncMock()
-        mock_cursor.to_list = AsyncMock(
-            return_value=[
-                {"_id": "2022-09-01T00:00:00", "total": 100},
-                {"_id": "2022-10-01T00:00:00", "total": 200},
-            ]
-        )
-        mock_collection.aggregate = MagicMock(return_value=mock_cursor)
-
-        dt_from = datetime.datetime(2022, 9, 1)
-        dt_upto = datetime.datetime(2022, 10, 1)
-
-        result = await aggregate_salaries(mock_collection, dt_from, dt_upto, "month")
-
-        assert result["dataset"] == [100, 200]
-        assert len(result["labels"]) == 2
-
-    @pytest.mark.asyncio
-    async def test_aggregation_with_gaps(self) -> None:
-        """Проверка заполнения нулями периодов без данных."""
-        mock_collection = MagicMock()
-        mock_cursor = AsyncMock()
-        mock_cursor.to_list = AsyncMock(
-            return_value=[
-                {"_id": "2022-09-01T00:00:00", "total": 100},
-            ]
-        )
-        mock_collection.aggregate = MagicMock(return_value=mock_cursor)
-
-        dt_from = datetime.datetime(2022, 9, 1)
-        dt_upto = datetime.datetime(2022, 10, 1)
-
-        result = await aggregate_salaries(mock_collection, dt_from, dt_upto, "month")
-
-        assert result["dataset"] == [100, 0]
-
-    def test_group_key_format_validation(self) -> None:
-        """Проверка обработки неверного типа группировки."""
-        # noinspection PyCallingNonCallable
-        with pytest.raises(ValueError):
-            get_group_key_format("year")
-
-==================== __init__.cpython-312.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\__pycache__\__init__.cpython-312.pyc) ====================
-
-�
-
-    ��"k    �                    �   � y )N� r   �    �ND:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\__init__.py�<module>r      s   �r   
-
-==================== test_aggregation.cpython-312-pytest-8.4.2.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\__pycache__\test_aggregation.cpython-312-pytest-8.4.2.pyc) ====================
-
-�
-
-    ��*k�  �                   �~   � d Z ddlZddlmc mZ ddlZddlm	Z	m
-Z
- ddlZddlm
-Z
-mZmZ  G d� d�      Z G d� d�      Zy)	ul   Тесты логики агрегации данных и генерации временных меток.�    N)�	AsyncMock�	MagicMock)�aggregate_salaries�generate_labels�get_group_key_formatc                   �0   � e Zd ZdZdd�Zdd�Zdd�Zdd�Zy)�TestGenerateLabelsu1   Тесты для функции generate_labels.Nc                 �  � t        j                   dddddd�      }t        j                   dddddd�      }t        ||d�      }t        |�      }d}||k(  }|s�t        j                  d|fd||f�      d	t        j                  �       v st        j                  t        �      rt        j                  t        �      nd	d
-t        j                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      t        j                  |�      d�z  }dd
-|iz  }t        t        j                  |�      �      �d x}x}}|d   }	d}
-|	|
-k(  }|slt        j                  d|fd|	|
-f�      t        j                  |	�      t        j                  |
-�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}	x}}
-|d   }	d}
-|	|
-k(  }|slt        j                  d|fd|	|
-f�      t        j                  |	�      t        j                  |
-�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}	x}}
-y )N��  �   �   r   �hour�   ��==�z0%(py3)s
-{%(py3)s = %(py0)s(%(py1)s)
-} == %(py6)s�len�labels��py0�py1�py3�py6�assert %(py8)s�py8z2022-02-01T00:00:00�z%(py1)s == %(py4)s�r   �py4�assert %(py6)sr   �����z2022-02-02T00:00:00��datetimer   r   �
-@pytest_ar�_call_reprcompare�@py_builtins�locals�_should_repr_global_name�	_saferepr�AssertionError�_format_explanation��self�start�endr   �@py_assert2�@py_assert5�@py_assert4�@py_format7�@py_format9�@py_assert0�@py_assert3�@py_format5s               �VD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\test_aggregation.py�test_hourly_labelsz%TestGenerateLabels.test_hourly_labels   st  � ��!�!�$��1�a��A�6������a��A�q�!�4�� ���V�4���6�{� �b� �{�b� � � � �{�b� � � � � � �s� � � �s� � � � � � �6� � � �6� � � �{� � � �b� � � � � � � ��a�y�1�1�1�y�1�1�1�1�1�y�1�1�1�1�y�1�1�1�1�1�1�1�1�1�1�1��b�z�2�2�2�z�2�2�2�2�2�z�2�2�2�2�z�2�2�2�2�2�2�2�2�2�2�2�    c                 �  � t        j                   dddddd�      }t        j                   dddddd�      }t        ||d	�      }t        |�      }d
-}||k(  }|s�t        j                  d|fd||f�      d
-t        j                  �       v st        j                  t        �      rt        j                  t        �      nd
-dt        j                  �       v st        j                  |�      rt        j                  |�      ndt        j                  |�      t        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}x}}|d   }	d}
-|	|
-k(  }|slt        j                  d|fd|	|
-f�      t        j                  |	�      t        j                  |
-�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}	x}}
-|d   }	d}
-|	|
-k(  }|slt        j                  d|fd|	|
-f�      t        j                  |	�      t        j                  |
-�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}	x}}
-y )Nr   �
-   r
-   r   �   �   �   �;   �day�=   r   r   r   r   r   r   r   �2022-10-01T00:00:00r   r   r   r   r    z2022-11-30T00:00:00r!   r+   s               r7   �test_daily_labelsz$TestGenerateLabels.test_daily_labels   st  � ��!�!�$��A�q�!�Q�7������b�"�b�"�a�8�� ���U�3���6�{� �b� �{�b� � � � �{�b� � � � � � �s� � � �s� � � � � � �6� � � �6� � � �{� � � �b� � � � � � � ��a�y�1�1�1�y�1�1�1�1�1�y�1�1�1�1�y�1�1�1�1�1�1�1�1�1�1�1��b�z�2�2�2�z�2�2�2�2�2�z�2�2�2�2�z�2�2�2�2�2�2�2�2�2�2�2r9   c                 ��  � t        j                   dddddd�      }t        j                   dddddd�      }t        ||d	�      }g d
-�}||k(  }|s�t        j                  d|fd||f�      d
-t	        j
-                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}}y )Nr   �	   r
-   r   i�  �   r>   r?   �month)�2022-09-01T00:00:00rB   �2022-11-01T00:00:00�2022-12-01T00:00:00z2023-01-01T00:00:00r   �z%(py0)s == %(py3)sr   �r   r   �assert %(py5)s�py5)
-r"   r   r#   r$   r%   r&   r'   r(   r)   r*   )r,   r-   r.   r   r/   �@py_assert1�@py_format4�@py_format6s           r7   �test_monthly_labels_cross_yearz1TestGenerateLabels.test_monthly_labels_cross_year   s�   � ��!�!�$��1�a��A�6������a��R��Q�7�� ���W�5��
-� 	
-�v� 
-� 
-� 	
-�� �
-	
-�v� 
-� 	
-� 	
-� 
-�6�
-	
-� 	
-�� �
- � 	
-� 	
-� 
-�	�
- � 	
-� 	
-� 
-�	�
-
-� 	
-� 	
-� 	
-� 	
-�� �
-	
-� 	
-r9   c           	      �@  � t        j                  t        �      5  t        t	        j                  ddd�      t	        j                  ddd�      d�       d d d �       t        j                  t        �      5  t        d�       d d d �       y # 1 sw Y   �7xY w# 1 sw Y   y xY w)Nr   r
-   r   �year�week)�pytest�raises�
-ValueErrorr   r"   r   )r,   s    r7   �test_invalid_group_typez*TestGenerateLabels.test_invalid_group_type+   sp   � �
-�]�]�:�
-&��H�-�-�d�A�q�9�8�;L�;L�T�ST�VW�;X�Z`�a� '� �]�]�:�
-&� ��(� '�
-&� '�
-&�� '�
-&�s   �8B�3B�B�B��returnN)�__name__�
-__module__�__qualname__�__doc__r8   rC   rR   rY   � r9   r7   r	   r	   	   s   � �;�3�3�
-�)r9   r	   c                   �   � e Zd ZdZej
-                  j                  dd��       Zej
-                  j                  dd��       Zy)�TestAggregateSalariesu4   Тесты для функции aggregate_salaries.Nc              �   �  K  � t        �       }t        �       }t        ddd�ddd�ddd�dd	d�g�
-�      |_        t        |�
-�      |_        t        j                  j                  d�      }t        j                  j                  d�      }t
-        |||d�      � d
-{  ��� }t        d�      g d�d�}||k(  }|s�t        j                  d|fd||f�      dt        j                  �       v st        j                  |�      rt        j                  |�      ndt        j                  |�      d�z  }dd|iz  }	t        t        j                  |	�      �      �d
-x}}y
-7 ���w)ua   Проверка на контрольном примере №1 из ТЗ (по месяцам).rH   � Z ��_id�totalrB   �b*T rI   ��Y rJ   �Z�\ ��return_valuez2022-12-31T23:59:00rG   N)rd   rh   ri   rj   )rH   rB   rI   rJ   )�datasetr   r   rK   �resultrL   rM   rN   )r   r   �to_list�	aggregater"   �
-fromisoformatr   �listr#   r$   r%   r&   r'   r(   r)   r*   )
-r,   �mock_collection�mock_cursor�dt_from�dt_uptorn   r/   rO   rP   rQ   s
-             r7   �!test_aggregation_example_1_monthsz7TestAggregateSalaries.test_aggregation_example_1_months6   sK  � �� � $�+���k��'�-��@�-��@�-��@�-��@�	�
-��� %.�;�$G��!��#�#�1�1�2G�H���#�#�1�1�2G�H��)�/�7�G�W�U�U�� �@�A��
-� 	
-�v� 
-� 
-� 	
-�� �	
-�v� 
-� 	
-� 	
-� 
-�6�	
-� 	
-�� � � 	
-� 	
-� 
-�	� � 	
-� 	
-� 
-�	�
-� 	
-� 	
-� 	
-� 	
-�� �	
-� 	
-� V�s   �BE�E�B:Ec              �   �  K  � t        �       }t        �       }t        ddd�g��      |_        t        |��      |_        t        j                  j                  d�      }t        j                  j                  d�      }t
-        |||d�      � d{  ��� }|d	   }g d
-�}||k(  }|slt        j                  d|fd||f�      t        j                  |�      t        j                  |�      d
-�z  }	dd|	iz  }
-t        t        j                  |
-�      �      �dx}x}}|d   }t        |�      }d}||k(  }
-|
-s�t        j                  d|
-fd||f�      dt        j                  �       v st        j                  t        �      rt        j                  t        �      ndt        j                  |�      t        j                  |�      t        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �dx}x}x}
-}y7 ��r�w)u�   Проверка заполнения нулями отсутствующих периодов (как в примере №2 и №3).z2022-10-04T00:00:00��� re   rk   rB   z2022-10-04T23:59:00r@   Nrm   )r   r   r   ry   r   r   r   r   r   r   �   )z0%(py4)s
-{%(py4)s = %(py0)s(%(py2)s)
-} == %(py7)sr   )r   �py2r   �py7zassert %(py9)s�py9)r   r   ro   rp   r"   rq   r   r#   r$   r(   r)   r*   r   r%   r&   r'   )r,   rs   rt   ru   rv   rn   r4   r5   r/   r6   r2   rO   �@py_assert6r0   �@py_format8�@py_format10s                   r7   �test_aggregation_with_zerosz1TestAggregateSalaries.test_aggregation_with_zerosT   sd  � �� � $�+���k��'�-��?��
-���
- %.�;�$G��!��#�#�1�1�2G�H���#�#�1�1�2G�H��)�/�7�G�U�S�S���i� �5�$5�5� �$5�5�5�5�5� �$5�5�5�5� �5�5�5�$5�5�5�5�5�5�5�5��(�#�)�s�#�$�)��)�$��)�)�)�)�$��)�)�)�)�)�)�s�)�)�)�s�)�)�)�#�)�)�)�$�)�)�)��)�)�)�)�)�)�)� T�s   �B
-H�G>�
-E2HrZ   )	r\   r]   r^   r_   rV   �mark�asynciorw   r�   r`   r9   r7   rb   rb   3   s?   � �>��[�[���
-� �
-�: �[�[���*� �*r9   rb   )r_   �builtinsr%   �_pytest.assertion.rewrite�	assertion�rewriter#   r"   �
-unittest.mockr   r   rV   �app.aggregationr   r   r   r	   rb   r`   r9   r7   �<module>r�      s0   �� r�  � �� .� 
-� U� U�')� ')�T3*� 3*r9   
-
-==================== test_api_and_bot.cpython-312-pytest-8.4.2.pyc (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\__pycache__\test_api_and_bot.cpython-312-pytest-8.4.2.pyc) ====================
-
-�
-
-    r�*kf  �                   ��   � d Z ddlZddlmc mZ ddlZddlm	Z	m
-Z
-mZ ddlm
-Z
- ddlZddlmZmZ ddlmZmZ ddlmZ  e
-e�      Z G d� d	�      Z G d
-� d�      Z G d� d
-�      Zy)uv   Тесты FastAPI эндпоинтов, подключения к БД и обработчиков Telegram-бота.�    N)�	AsyncMock�	MagicMock�patch)�
-TestClient)�	cmd_start�handle_json)�
-get_client�get_database)�appc                   �l   � e Zd ZdZ ede��       ed�      dededdfd	��       �       Zd
-d
-�Zd
-d�Z	d
-d�Z
-y)�TestFastAPIu!   Тесты REST API (/aggregate).zapp.main.aggregate_salaries��new_callablezapp.main.get_database�mock_get_db�mock_agg�returnNc                 ��  � t        d�      ddgd�|_        t        j                  ddddd��	�      }|j                  }d
-}||k(  }|s�t        j                  d|fd||f�      d
-t        j                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      t        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}x}}|j                  �       d   }	d}t        |�      }
-|	|
-k(  }|s�t        j                  d|fd|	|
-f�      t        j                  |	�      dt        j                  �       v st        j                  t         �      rt        j                  t         �      ndt        j                  |�      t        j                  |
-�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}	x}x}}
-y )N)� Z ib*T �2022-09-01T00:00:00z2022-10-01T00:00:00��dataset�labels�
-/aggregatez2022-10-31T23:59:00�month��dt_from�dt_upto�
-group_type��json��   ��==�z3%(py2)s
-{%(py2)s = %(py0)s.status_code
-} == %(py5)s�response��py0�py2�py5�assert %(py7)s�py7r   )z0%(py1)s == %(py7)s
-{%(py7)s = %(py3)s(%(py5)s)
-}�list)�py1�py3r)   r+   zassert %(py9)s�py9)r,   �return_value�client�post�status_code�
-@pytest_ar�_call_reprcompare�@py_builtins�locals�_should_repr_global_name�	_saferepr�AssertionError�_format_explanationr    )
-�selfr   r   r%   �@py_assert1�@py_assert4�@py_assert3�@py_format6�@py_format8�@py_assert0�@py_assert6�@py_assert2�@py_format10s
-                �VD:\3. Development\1. Python\3. salary-aggregator (16.12.2026\tests\test_api_and_bot.py�test_aggregate_endpoint_successz+TestFastAPI.test_aggregate_endpoint_success   sL  � � �.�/�,�.C�D�!
-��� �;�;��0�0�%�� � 
-�� �#�#�*�s�*�#�s�*�*�*�*�#�s�*�*�*�*�*�*�x�*�*�*�x�*�*�*�#�*�*�*�s�*�*�*�*�*�*�*��}�}��y�)�E�2D�E�T�2D�-E�E�)�-E�E�E�E�E�)�-E�E�E�E�)�E�E�E�E�E�E�T�E�E�E�T�E�E�E�2D�E�E�E�-E�E�E�E�E�E�E�E�    c                 ��  � t         j                  ddddd���      }|j                  }d}||k(  }|s�t        j                  d|fd	||f�      d
-t        j                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      t        j                  |�      d�z  }dd
-|iz  }t        t        j                  |�      �      �d x}x}}y )Nr   z
-not-a-date�2022-12-31T23:59:00r   r   r   �  r"   r$   r%   r&   r*   r+   �r1   r2   r3   r4   r5   r6   r7   r8   r9   r:   r;   �r<   r%   r=   r>   r?   r@   rA   s          rF   �$test_aggregate_endpoint_invalid_datez0TestFastAPI.test_aggregate_endpoint_invalid_date#   s�   � ��;�;��'�0�%�� � 
-�� �#�#�*�s�*�#�s�*�*�*�*�#�s�*�*�*�*�*�*�x�*�*�*�x�*�*�*�#�*�*�*�s�*�*�*�*�*�*�*rH   c                 ��  � t         j                  ddddd���      }|j                  }d}||k(  }|s�t        j                  d|fd	||f�      d
-t        j                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      t        j                  |�      d�z  }dd
-|iz  }t        t        j                  |�      �      �d x}x}}y )Nr   z2022-12-31T00:00:00r   r   r   r   rK   r"   r$   r%   r&   r*   r+   rL   rM   s          rF   �%test_aggregate_endpoint_invalid_rangez1TestFastAPI.test_aggregate_endpoint_invalid_range.   s�   � ��;�;��0�0�%�� � 
-�� �#�#�*�s�*�#�s�*�*�*�*�#�s�*�*�*�*�*�*�x�*�*�*�x�*�*�*�#�*�*�*�s�*�*�*�*�*�*�*rH   c                 ��  � t         j                  ddddd���      }|j                  }d}||k(  }|s�t        j                  d|fd	||f�      d
-t        j                  �       v st        j                  |�      rt        j                  |�      nd
-t        j                  |�      t        j                  |�      d�z  }dd
-|iz  }t        t        j                  |�      �      �d x}x}}y )Nr   r   rJ   �yearr   r   i�  r"   r$   r%   r&   r*   r+   rL   rM   s          rF   �*test_aggregate_endpoint_invalid_group_typez6TestFastAPI.test_aggregate_endpoint_invalid_group_type9   s�   � ��;�;��0�0�$�� � 
-�� �#�#�*�s�*�#�s�*�*�*�*�#�s�*�*�*�*�*�*�x�*�*�*�x�*�*�*�#�*�*�*�s�*�*�*�*�*�*�*rH   �r   N)�__name__�
-__module__�__qualname__�__doc__r   r   r   rG   rN   rP   rS   � rH   rF   r
-   r
-      sY   � �+�
-�(�y�A�
-�"�#�F�9� F�PY� F�^b� F� $� B�F� 	+�	+�	+rH   r
-   c            	       �4  � e Zd ZdZej
-                  j                  d
-d��       Zej
-                  j                   ede	��       ed�      de
-d	e	ddfd
-��       �       �       Zej
-                  j                  d
-d��       Zej
-                  j                  d
-d��       Z
-y)�TestTelegramBotu6   Тесты обработчиков Telegram-бота.r   Nc              �   ��  K  � t        �       }t        �       |_        t        |�      � d {  ���  |j                  j	                  �        d}|j                  j
-                  d   d   }||v }|slt
-        j                  d|fd||f�      t
-        j                  |�      t
-        j                  |�      d�z  }dd|iz  }t        t
-        j                  |�      �      �d x}x}}y 7 ���w)N�JSONr   ��in�z%(py1)s in %(py4)s�r-   �py4�assert %(py6)s�py6)r   r   �answerr   �assert_called_once�	call_argsr4   r5   r9   r:   r;   �r<   �messagerB   r?   rD   �@py_format5�@py_format7s          rF   �test_cmd_startzTestTelegramBot.test_cmd_startH   s�   � �� ��+��"������ � � ����)�)�+��7����1�1�!�4�Q�7�7�v�7�7�7�7�7�v�7�7�7�7�v�7�7�7�7�7�7�7�7�7�7�7� 	!�s   �(C"�C �B6C"zapp.bot.aggregate_salariesr   zapp.bot.get_databaser   r   c              �   �N  K  � t        d�      dgd�}||_        t        �       }t        j                  dddd��      |_        d|j                  _        t        �       |_	        t        |�      � d {  ���  |j                  j                  t        j                  |�      �       y 7 �3�w)N)r   r   r   z2022-09-30T23:59:00r   r   �90  )r,   r0   r   r    �dumps�text�	from_user�idr   re   r   �assert_called_once_with)r<   r   r   �expectedri   s        rF   �test_handle_json_successz(TestTelegramBot.test_handle_json_successQ   s�   � �� �  $�J�/�<Q�;R�S�� (����+���z�z�0�0�%�
-�
-���  %�����"�����'�"�"�"����.�.�t�z�z�(�/C�D� 	#�s   �A-B%�/B#�04B%c              �   ��  K  � t        �       }d|_        d|j                  _        t	        �       |_        t
-        |�      � d {  ���  |j
-                  j                  �        d}|j
-                  j                  d   d   }||v }|slt        j                  d|fd||f�      t        j                  |�      t        j                  |�      d�z  }dd	|iz  }t        t        j                  |�      �      �d x}x}}y 7 ���w)
-Nzinvalid jsonrn   u   Ошибкаr   r^   r`   ra   rc   rd   )r   rp   rq   rr   r   re   r   rf   rg   r4   r5   r9   r:   r;   rh   s          rF   �test_handle_json_invalid_inputz.TestTelegramBot.test_handle_json_invalid_inputf   s�   � �� ��+��%���$�����"�����'�"�"�"����)�)�+��?����!9�!9�!�!<�Q�!?�?�~�!?�?�?�?�?�~�!?�?�?�?�~�?�?�?�!?�?�?�?�?�?�?�?� 	#�s   �A C:�C8�B6C:c              �   �   K  � t        �       }d |_        t        �       |_        t	        |�      � d {  ���  |j                  j                  �        y 7 ��w)N)r   rp   r   re   r   rf   )r<   ri   s     rF   �test_handle_empty_textz&TestTelegramBot.test_handle_empty_textq   s@   � �� ��+�����"�����'�"�"�"����)�)�+� 	#�s   �/A�A� ArT   )rU   rV   rW   rX   �pytest�mark�asynciorl   r   r   r   ru   rw   ry   rY   rH   rF   r[   r[   E   s�   � �@��[�[���8� �8� �[�[���
-�'�i�@�
-�!�"�E�)� E�y� E�]a� E� #� A� �E�$ �[�[���@� �@� �[�[���,� �,rH   r[   c                   �6   � e Zd ZdZ ed�      deddfd��       Zy)�TestDatabaseu=   Тесты инициализации клиента MongoDB.zapp.db.AsyncIOMotorClient�
-mock_motorr   Nc                 ��  � t        �       }t        �       }d }||u}|s�t        j                  d|fd||f�      dt	        j
-                  �       v st        j                  |�      rt        j                  |�      ndt        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}}d }||u}|s�t        j                  d|fd||f�      dt	        j
-                  �       v st        j                  |�      rt        j                  |�      ndt        j                  |�      d�z  }dd|iz  }t        t        j                  |�      �      �d x}}y )N)�is not)z%(py0)s is not %(py3)s�client_instance)r'   r.   zassert %(py5)sr)   �db_instance)
-r	   r
-   r4   r5   r6   r7   r8   r9   r:   r;   )r<   r   r�   r�   rD   r=   �@py_format4r@   s           rF   �test_get_client_and_dbz#TestDatabase.test_get_client_and_db~   s�   � �$�,��"�n��&*�*��d�*�*�*�*��d�*�*�*�*�*�*��*�*�*��*�*�*�d�*�*�*�*�*�*�*�"&�&�{�$�&�&�&�&�{�$�&�&�&�&�&�&�{�&�&�&�{�&�&�&�$�&�&�&�&�&�&�&rH   )rU   rV   rW   rX   r   r   r�   rY   rH   rF   r~   r~   {   s+   � �G�
-�&�'�'�� '�t� '� (�'rH   r~   )rX   �builtinsr6   �_pytest.assertion.rewrite�	assertion�rewriter4   r    �
-unittest.mockr   r   r   �fastapi.testclientr   rz   �app.botr   r   �app.dbr	   r
-   �app.mainr   r1   r
-   r[   r~   rY   rH   rF   �<module>r�      sM   �� |�  � �� 5� 5� )� 
-� *� +� �	�C���4+� 4+�n3,� 3,�l'� 'rH   
-
-==================== README.md (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.venv\Lib\site-packages\mypy\typeshed\stdlib\_typeshed\README.md) ====================
-
-# Utility types for typeshed
-
-This package and its submodules contain various common types used by
-typeshed. It can also be used by packages outside typeshed, but beware
-the API stability guarantees below.
-
-## Usage
-
-The `_typeshed` package and its types do not exist at runtime, but can be
-used freely in stubs (`.pyi`) files. To import the types from this package in
-implementation (`.py`) files, use the following construct:
-
-```python
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from _typeshed import ...
-```
-
-Types can then be used in annotations by either quoting them or
-using:
-
-```python
-from __future__ import annotations
-```
-
-## API Stability
-
-You can use this package and its submodules outside of typeshed, but we
-guarantee only limited API stability. Items marked as "stable" will not be
-removed or changed in an incompatible way for at least one year.
-Before making such a change, the "stable" moniker will be removed
-and we will mark the type in question as deprecated. No guarantees
-are made about unmarked types.
-
-==================== README.md (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.pytest_cache\README.md) ====================
-
-# pytest cache directory #
-
-This directory contains data from the pytest's cache plugin,
-which provides the `--lf` and `--ff` options, as well as the `cache` fixture.
-
-**Do not** commit this to version control.
-
-See [the docs](https://docs.pytest.org/en/stable/how-to/cache.html) for more information.
-
-==================== README.md (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\README.md) ====================
-
-
-==================== pyproject.toml (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\pyproject.toml) ====================
-
-# ============================================
-# Паспорт проекта
-# ============================================
-[project]
-name = "salary-aggregator"
-version = "0.1.0"
-description = "Агрегация и статистический анализ зарплат: парсинг HH.ru/Хабр Карьера/SuperJob, FastAPI, Telegram-бот."
-authors = [
-    {name = "Your Name", email = "you@example.com"},
-]
-requires-python = ">=3.12,<4.0"
-
-# ============================================
-# Runtime-зависимости (без них программа не работает)
-# ============================================
-dependencies = [
-    # Async веб-фреймворк — основа API
-    "fastapi (>=0.115,<1.0)",
-    # ASGI-сервер для FastAPI
-    "uvicorn[standard] (>=0.32,<1.0)",
-    # Async HTTP-клиент (замена requests для async-кода)
-    "httpx (>=0.27,<1.0)",
-    # Async драйвер для MongoDB
-    "motor (>=3.6,<4.0)",
-    # Валидация данных и настройки (уже идёт с FastAPI, но фиксируем явно)
-    "pydantic (>=2.9,<3.0)",
-    # Валидация настроек из .env
-    "pydantic-settings (>=2.6,<3.0)",
-    # Telegram-бот
-    "python-telegram-bot (>=21.6,<22.0)",
-    # Переменные окружения из .env
-    "python-dotenv (>=1.0,<2.0)",
-    "aiogram (>=3.15.0)",
-    "certifi (>=2026.11.20,<2027.0.0)",
-]
-
-# ============================================
-# Система сборки
-# ============================================
-[build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
-
-[tool.poetry]
-package-mode = false  # приложение, не библиотека
-
-# ============================================
-# Группы для разработки (пользователю не нужны)
-# ============================================
-[dependency-groups]
-dev = [
-    # Тесты
-    "pytest (>=8.0,<10.0)",
-    "pytest-cov (>=5.0)",
-    "pytest-mock (>=3.12)",
-    # Async-тесты для FastAPI и httpx
-    "pytest-asyncio (>=0.24,<1.0)",
-    # Async HTTP-клиент для тестов FastAPI
-    "httpx (>=0.27,<1.0)",
-    # Мок HTTP-запросов .env.template тестах
-    "responses (>=0.25)",
-    # Property-based тесты для статистики
-    "hypothesis (>=6.115,<7.0)",
-]
-lint = [
-    # Линтер + форматтер + сортировка импортов
-    "ruff (>=0.8)",
-    # Статическая проверка типов
-    "mypy (>=1.10)",
-    # Стабы для сторонних библиотек
-    "types-requests",
-]
-
-# ============================================
-# Ruff: линтер + форматтер + сортировка импортов
-# ============================================
-[tool.ruff]
-# Папки, которые ruff проверяет по умолчанию
-include = ["src/**/*.py", "tests/**/*.py"]
-line-length = 119
-target-version = "py312"
-
-[tool.ruff.lint]
-select = [
-    "E", "F",   # базовые ошибки
-    "I",        # сортировка импортов
-    "D",        # докстринг обязателен
-    "UP", "B", "SIM", "C4",
-    "W292",     # проверка newline .env.template конце файла
-]
-ignore = [
-    "ANN401",   # Any допустим .env.template адаптерах сырых записей
-]
-
-[tool.ruff.lint.pydocstyle]
-convention = "pep257"
-
-# Отдельные правила для тестов
-[tool.ruff.lint.per-file-ignores]
-# В тестах допустимы:
-# - D: отсутствие docstring (тесты самодокументированы через имена)
-# - ANN: отсутствие аннотаций типов
-# - SLF001: доступ к приватным членам (_internal_func и т.п.)
-# - S101: использование assert
-# - PT007: параметризация через list вместо tuple
-"tests/**/*.py" = [
-    "D",
-    "ANN",
-    "SLF001",
-    "S101",
-    "PT007",
-]
-
-# ============================================
-# Mypy: строгая типизация
-# ============================================
-[tool.mypy]
-strict = true
-python_version = "3.12"
-exclude = ["venv", ".venv", "tests"]
-
-# Игнорировать отсутствие стабов у motor и python-telegram-bot
-[[tool.mypy.overrides]]
-module = ["motor.*", "telegram.*"]
-ignore_missing_imports = true
-
-# ============================================
-# Coverage: покрытие кода
-# ============================================
-[tool.coverage.run]
-source = ["src"]
-# Исключаем UI-слой из расчёта покрытия:
-# тестируем бизнес-логику, а не print()-обёртки и роутеры.
-omit = [
-    "src/main.py",
-]
-
-[tool.coverage.report]
-# Показывать непокрытые строки .env.template отчёте
-show_missing = true
-# Порог покрытия: 75% — реалистично для проекта с async и Telegram
-fail_under = 75
-# Исключить пустые строки и строки с pass/noqa из расчёта
-exclude_lines = [
-    "pragma: no cover",
-    "def __repr__",
-    "raise NotImplementedError",
-    "if TYPE_CHECKING:",
-    "if __name__ == .__main__.:",
-]
-
-# ============================================
-# Pytest: тесты и покрытие
-# ============================================
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "--cov=src --cov-report=term-missing"
-# Режим asyncio: auto — не нужно вручную декорировать async-тесты
-asyncio_mode = "auto"
-
-==================== import_data.py (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\import_data.py) ====================
-
-"""
-Скрипт для импорта данных из текстового файла .env.template MongoDB.
-
-Читает файл построчно, парсит JSON и вставляет данные .env.template коллекцию.
-"""
-
-import json
-import asyncio
-from motor.motor_asyncio import AsyncIOMotorClient
-from app.config import MONGO_URL, DB_NAME, COLLECTION_NAME
-
-# Путь к твоему файлу с данными
-DATA_FILE = "Pasted_Text_1797451465263.txt"
-
-
-async def import_data():
-    """Основная функция импорта данных."""
-    print(f"Подключение к MongoDB: {MONGO_URL}")
-    client = AsyncIOMotorClient(MONGO_URL)
-    db = client[DB_NAME]
-    collection = db[COLLECTION_NAME]
-
-    # Очищаем коллекцию перед импортом, чтобы избежать дубликатов при повторных запусках
-    await collection.drop()
-    print("Коллекция очищена.")
-
-    documents = []
-    count = 0
-
-    try:
-        with open(DATA_FILE, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-
-                try:
-                    # Парсим каждую строку как отдельный JSON-объект
-                    doc = json.loads(line)
-
-                    # Преобразуем строку даты .env.template объект datetime для корректной работы агрегации
-                    if "dt" in doc:
-                        from datetime import datetime
-                        doc["dt"] = datetime.fromisoformat(doc["dt"].replace("Z", "+00:00"))
-
-                    documents.append(doc)
-                    count += 1
-
-                    # Вставляем пакетами по 1000 документов для оптимизации скорости
-                    if len(documents) >= 1000:
-                        await collection.insert_many(documents)
-                        documents = []
-                        print(f"Импортировано {count} записей...")
-
-                except json.JSONDecodeError:
-                    print(f"Ошибка парсинга JSON .env.template строке: {line[:50]}...")
-                    continue
-
-        # Вставляем оставшиеся документы
-        if documents:
-            await collection.insert_many(documents)
-
-        print(f"✅ Импорт завершен! Всего загружено записей: {count}")
-
-    except FileNotFoundError:
-        print(f"❌ Файл {DATA_FILE} не найден. Проверьте путь.")
-    except Exception as e:
-        print(f"❌ Произошла ошибка: {e}")
-    finally:
-        client.close()
-
-
-if __name__ == "__main__":
-    asyncio.run(import_data())
-
-==================== .env.template (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.env.template) ====================
-
-# Django
-DEBUG=True
-SECRET_KEY=your-super-secret-key-change-me-in-production
-ALLOWED_HOSTS=127.0.0.1,localhost
-
-# База данных (PostgreSQL)
-DATABASE_URL=postgres://user:password@127.0.0.1:5432/one_percent_db
-
-# CORS (домены фронтенда через запятую)
-CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
-
-# Redis для Celery
-REDIS_URL=redis://127.0.0.1:6379/0
-
-# Выполнять Celery-задачи синхронно (True — для локальной отладки без Redis)
-CELERY_TASK_ALWAYS_EAGER=False
-
-# Telegram Bot (токен получить у @BotFather)
-TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
-TELEGRAM_API_URL=https://api.telegram.org
-
-==================== .gitignore (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.idea\.gitignore) ====================
-
-# Игнорируемые файлы по умолчанию
-/shelf/
-/workspace.xml
-# HTTP-клиент на основе редактора
-/httpRequests/
-
-==================== .gitignore (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.ruff_cache\.gitignore) ====================
-
-# Automatically created by ruff.
-*
-
-==================== .gitignore (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.pytest_cache\.gitignore) ====================
-
-# Created by pytest automatically.
-*
-
-==================== .gitignore (D:\3. Development\1. Python\3. salary-aggregator (16.12.2026\.gitignore) ====================
-
-# Файл содержит список файлов и папок, которые Git не отслеживает
-
-# ============================================
-# Скомпилированные файлы Python (временный байт-код для ускорения работы)
-# ============================================
-__pycache__/
-*.py[codz]
-*$py.class
-*.so
-
-# ============================================
-# Виртуальные окружения и файлы с секретами/паролями
-# ВАЖНО: .env.example НЕ игнорируется — он коммитится как шаблон
-# ============================================
-.env
-.envrc
-.venv
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-conda-meta/
-
-# ============================================
-# Кэш тестов, линтеров и отчёты о покрытии кода (pytest, coverage, mypy, ruff)
-# ============================================
-htmlcov/
-.tox/
-.nox/
-.coverage
-.coverage.*
-.cache
-nosetests.xml
-coverage.xml
-*.cover
-*.py.cover
-*.lcov
-.hypothesis/
-.pytest_cache/
-cover/
-.mypy_cache/
-.dmypy.json
-dmypy.json
-.pyre/
-.pytype/
-.ruff_cache/
-
-# ============================================
-# Настройки редакторов кода (PyCharm, VS Code) и системные файлы (macOS, Windows)
-# ============================================
-.idea/
-.vscode/
-tempCodeRunnerFile.py
-.spyderproject
-.spyproject
-.ropeproject
-.DS_Store
-Thumbs.db
-
-# ============================================
-# Менеджеры пакетов (lock-файлы закомментированы, чтобы они сохранялись в Git)
-# ============================================
-# poetry.lock
-# poetry.toml
-# uv.lock
-# Pipfile.lock
-# pdm.lock
-# pdm.toml
-.pdm-python
-.pdm-build/
-.pixi/*
-!.pixi/config.toml
-__pypackages__/
-
-# ============================================
-# Сборка пакетов, дистрибутивов и исполняемых файлов (PyPI, PyInstaller)
-# ============================================
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-share/python-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-MANIFEST
-*.manifest
-*.spec
-pip-log.txt
-pip-delete-this-directory.txt
-cython_debug/
-.pypirc
-
-# ============================================
-# Логи, локальные базы данных и секреты веб-фреймворков (Django, Flask, Streamlit)
-# ============================================
-*.log
-local_settings.py
-db.sqlite3
-db.sqlite3-journal
-instance/
-.webassets-cache
-.scrapy
-.streamlit/secrets.toml
-.abstra/
-
-# ============================================
-# Django: медиа-файлы пользователей и собранная статика
-# Эти папки создаются автоматически и не должны быть в Git
-# ============================================
-media/
-staticfiles/
-
-# ============================================
-# Интерактивные блокноты (Jupyter, IPython, Marimo), документация и очереди задач
-# ============================================
-.ipynb_checkpoints
-profile_default/
-ipython_config.py
-marimo/_static/
-marimo/_lsp/
-__marimo__/
-docs/_build/
-.pybuilder/
-target/
-/site
-celerybeat-schedule*
-celerybeat.pid
-*.rdb
-*.aof
-*.pid
-mnesia/
-rabbitmq/
-rabbitmq-data/
-activemq-data/
-*.mo
-*.pot
-*.sage.py
-
-# ============================================
-# Docker: временные файлы, которые могут появиться при сборке
-# ============================================
-.dockerignore
-docker-compose.override.yml

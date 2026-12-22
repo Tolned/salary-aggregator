@@ -2,7 +2,9 @@
 
 import datetime
 from unittest.mock import AsyncMock, MagicMock
+
 import pytest
+
 from app.aggregation import aggregate_salaries, generate_labels, get_group_key_format
 
 
@@ -72,7 +74,7 @@ class TestAggregateSalaries:
         result = await aggregate_salaries(mock_collection, dt_from, dt_upto, "month")
 
         assert result == {
-            "dataset": list((5906586, 5515874, 5889803, 6092634)),
+            "dataset": [5906586, 5515874, 5889803, 6092634],
             "labels": [
                 "2022-09-01T00:00:00",
                 "2022-10-01T00:00:00",
@@ -100,4 +102,3 @@ class TestAggregateSalaries:
 
         assert result["dataset"] == [0, 0, 0, 195028]
         assert len(result["labels"]) == 4
-

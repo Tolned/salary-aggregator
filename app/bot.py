@@ -8,8 +8,10 @@ import asyncio
 import datetime
 import json
 import logging
+
 from aiogram import Bot, Dispatcher, Router, types
 from aiogram.filters import Command
+
 from app.aggregation import aggregate_salaries
 from app.config import BOT_TOKEN, COLLECTION_NAME
 from app.db import get_database
