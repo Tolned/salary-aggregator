@@ -67,7 +67,7 @@ salary-aggregator/
 ```bash
 uvicorn app.main:app --reload
 ```
-Интерактивная документация API (Swagger UI) доступна по адресу: `http://127.0.0`
+Интерактивная документация API (Swagger UI) доступна по адресу: `http://localhost:8000/docs`
 
 ### 2. Запуск Telegram-бота
 ```bash
